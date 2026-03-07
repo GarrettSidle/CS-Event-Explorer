@@ -1,0 +1,22 @@
+# CS2 demo parsing (main env)
+awpy>=2.0.0
+
+# HLTV discovery & HTTP
+requests>=2.28.0
+
+# RAR extraction
+patool>=2.2.0
+# rarfile>=4.1  # alternative if patool fails on some archives
+
+# PostgreSQL
+psycopg[binary]>=3.1.0
+
+# ClickHouse
+clickhouse-connect>=0.7.0
+
+# CLI & config
+python-dotenv>=1.0.0
+
+# Optional: async / queue (later phases)
+# redis>=5.0.0
+# celery>=5.3.0

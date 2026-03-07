@@ -1,0 +1,35 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+docs/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# Env and secrets
+.env
+.env.local
+*.pem
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Temp and downloads (demos never committed)
+tmp/
+temp/
+*.dem
+*.rar
+
+# OS
+.DS_Store
+Thumbs.db
