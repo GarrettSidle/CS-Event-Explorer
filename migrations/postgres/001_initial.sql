@@ -1,5 +1,5 @@
--- CS Event Explorer — PostgreSQL initial schema
--- Match/team/player metadata and round-level data.
+-- CS Event Explorer — PostgreSQL schema
+-- Match/team/player metadata, rounds, and discovery fields.
 
 -- Teams (HLTV)
 CREATE TABLE IF NOT EXISTS teams (
@@ -17,19 +17,20 @@ CREATE TABLE IF NOT EXISTS players (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Matches
+-- Matches (includes hltv_match_url for discovery; teams/map nullable until parsed)
 CREATE TABLE IF NOT EXISTS matches (
     id              BIGSERIAL PRIMARY KEY,
     hltv_match_id   INTEGER NOT NULL,
     hltv_demo_id    INTEGER NOT NULL UNIQUE,
-    game_version    TEXT NOT NULL,  -- 'cs2' | 'csgo'
-    map_name        TEXT NOT NULL,
+    hltv_match_url  TEXT,
+    game_version    TEXT DEFAULT 'unknown',
+    map_name        TEXT,
     server_name     TEXT,
-    team_a_id       BIGINT NOT NULL REFERENCES teams(id),
-    team_b_id       BIGINT NOT NULL REFERENCES teams(id),
+    team_a_id       BIGINT REFERENCES teams(id),
+    team_b_id       BIGINT REFERENCES teams(id),
     score_a         SMALLINT NOT NULL DEFAULT 0,
     score_b         SMALLINT NOT NULL DEFAULT 0,
-    total_rounds     SMALLINT NOT NULL,
+    total_rounds     SMALLINT,
     overtime         BOOLEAN NOT NULL DEFAULT FALSE,
     duration_ticks   INTEGER,
     duration_seconds NUMERIC(12,2),
@@ -46,7 +47,7 @@ CREATE TABLE IF NOT EXISTS match_players (
     match_id   BIGINT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
     player_id  BIGINT NOT NULL REFERENCES players(id),
     team_id    BIGINT NOT NULL REFERENCES teams(id),
-    side       TEXT NOT NULL,  -- 'CT' | 'T' (per half; can vary by half in real data — simplified here)
+    side       TEXT NOT NULL,  -- 'CT' | 'T'
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (match_id, player_id)
 );
@@ -58,15 +59,15 @@ CREATE TABLE IF NOT EXISTS rounds (
     id            BIGSERIAL PRIMARY KEY,
     match_id      BIGINT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
     round_num     SMALLINT NOT NULL,
-    winner_side   TEXT,       -- 'CT' | 'T' | NULL (e.g. draw/time)
+    winner_side   TEXT,       -- 'CT' | 'T' | NULL
     end_reason    TEXT,       -- elimination | bomb_explode | defuse | time
     start_tick    INTEGER,
     end_tick      INTEGER,
     duration_ticks INTEGER,
     bomb_planted  BOOLEAN NOT NULL DEFAULT FALSE,
     bomb_site     TEXT,       -- 'A' | 'B' | NULL
-    ct_eq_val     INTEGER,    -- CT economy value (total or average)
-    t_eq_val      INTEGER,    -- T economy value
+    ct_eq_val     INTEGER,
+    t_eq_val      INTEGER,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (match_id, round_num)
 );

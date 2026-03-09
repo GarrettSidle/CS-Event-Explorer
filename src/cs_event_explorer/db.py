@@ -60,7 +60,28 @@ def insert_discovered_demos(rows: List[Dict[str, Any]]) -> None:
                     )
         logger.info("Inserted %s row(s) into matches (discovery)", len(rows))
     except Exception as e:
-        logger.warning("Could not insert into matches (migration 002 applied?): %s", e)
+        logger.warning("Could not insert into matches: %s", e)
+
+
+def ensure_match_row(hltv_demo_id: int, hltv_match_id: Optional[int] = None) -> None:
+    """Ensure a match row exists for this demo (for event-id flow). Uses hltv_match_id or hltv_demo_id."""
+    if not POSTGRES_URL:
+        return
+    mid = hltv_match_id or hltv_demo_id
+    try:
+        import psycopg
+        with psycopg.connect(POSTGRES_URL) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO matches (hltv_match_id, hltv_demo_id, game_version)
+                    VALUES (%s, %s, 'unknown')
+                    ON CONFLICT (hltv_match_id, hltv_demo_id) DO NOTHING
+                    """,
+                    (mid, hltv_demo_id),
+                )
+    except Exception as e:
+        logger.debug("ensure_match_row: %s", e)
 
 
 def update_match_game_version(demo_id: int, game_version: str) -> None:

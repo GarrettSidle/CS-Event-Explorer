@@ -1,15 +1,18 @@
 """CLI for CS Event Explorer (Phase 2: discover + download)."""
 import argparse
 import logging
+import shutil
 import sys
 import time
 from pathlib import Path
 
 from .config import DOWNLOAD_DIR, HLTV_DELAY_SECONDS, POSTGRES_URL
-from .db import filter_unprocessed_demo_ids, get_processed_demo_ids, insert_discovered_demos, update_match_game_version
+from .db import ensure_match_row, filter_unprocessed_demo_ids, get_processed_demo_ids, insert_discovered_demos, update_match_game_version
 from .discovery import discover_demo_ids, discover_demo_ids_from_results
 from .download import download_demo
 from .extract import extract_and_detect
+from .parser import parse_demo_cs2
+from .writer import write_parsed_to_clickhouse, write_parsed_to_db
 
 
 # Sentinel: user passed --from-results ALL (download all demos from results)
@@ -106,6 +109,9 @@ def cmd_discover(args: argparse.Namespace) -> int:
     # 3) Download + extract & detect (Phase 3)
     log.info("--- Step 2: Download and extract (Phase 2+3) ---")
     out_dir = Path(args.download_dir)
+    if out_dir.exists():
+        log.info("Wiping demos folder: %s", out_dir)
+        shutil.rmtree(out_dir, ignore_errors=True)
     success = 0
     for i, demo_id in enumerate(to_download):
         log.info("Download %s/%s: demo_id=%s", i + 1, len(to_download), demo_id)
@@ -120,6 +126,18 @@ def cmd_discover(args: argparse.Namespace) -> int:
                 dem_path, game_version = result
                 log.info("Extracted .dem: %s | game_version: %s", dem_path, game_version)
                 update_match_game_version(demo_id, game_version)
+                # Phase 4: parse and write to DB
+                if game_version == "cs2":
+                    ensure_match_row(demo_id)
+                    parsed = parse_demo_cs2(dem_path)
+                    if parsed:
+                        log.info("Parsed demo successfully")
+                        res = write_parsed_to_db(parsed, hltv_demo_id=demo_id, game_version=game_version)
+                        if res:
+                            match_id, player_map = res
+                            write_parsed_to_clickhouse(parsed, match_id, player_map)
+                elif game_version == "csgo":
+                    log.info("CSGO parsing (awpy 1.x subprocess) not yet implemented")
         else:
             log.warning("Failed: demo_id=%s", demo_id)
         if i < len(to_download) - 1:
@@ -153,8 +171,43 @@ def main() -> int:
     q.add_argument("-o", "--out-dir", type=Path, default=None, help="Extraction dir (default: temp)")
     q.add_argument("-v", "--verbose", action="store_true", help="Debug logging")
     q.set_defaults(func=cmd_extract)
+    # parse (Phase 4: parse .dem and optionally write to DB)
+    r = sub.add_parser("parse", help="Parse .dem file and optionally write to DB (Phase 4)")
+    r.add_argument("dem", type=Path, help="Path to .dem file")
+    r.add_argument("--demo-id", type=int, default=None, help="HLTV demo_id (for DB write; required if --write)")
+    r.add_argument("--write", action="store_true", help="Write parsed data to PostgreSQL + ClickHouse")
+    r.add_argument("-v", "--verbose", action="store_true", help="Debug logging")
+    r.set_defaults(func=cmd_parse)
     args = parser.parse_args()
     return args.func(args)
+
+
+def cmd_parse(args: argparse.Namespace) -> int:
+    """Phase 4: parse .dem and optionally write to DB."""
+    _setup_logging(getattr(args, "verbose", False))
+    log = logging.getLogger(__name__)
+    path = Path(args.dem)
+    if not path.exists():
+        log.error("Demo file not found: %s", path)
+        return 1
+    parsed = parse_demo_cs2(path)
+    if not parsed:
+        log.error("Parse failed.")
+        return 1
+    log.info("Parsed: map=%s rounds=%s kills=%s", parsed["match"]["map_name"], len(parsed["rounds"]), len(parsed["kill_events"]))
+    if args.write:
+        if args.demo_id is None:
+            log.error("--demo-id required when using --write")
+            return 1
+        ensure_match_row(args.demo_id)
+        res = write_parsed_to_db(parsed, hltv_demo_id=args.demo_id, game_version="cs2")
+        if res:
+            match_id, player_map = res
+            write_parsed_to_clickhouse(parsed, match_id, player_map)
+            log.info("Written to PostgreSQL and ClickHouse")
+        else:
+            log.warning("DB write failed (match row exists for demo_id?)")
+    return 0
 
 
 def cmd_extract(args: argparse.Namespace) -> int:
