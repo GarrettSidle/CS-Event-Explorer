@@ -61,3 +61,21 @@ def insert_discovered_demos(rows: List[Dict[str, Any]]) -> None:
         logger.info("Inserted %s row(s) into matches (discovery)", len(rows))
     except Exception as e:
         logger.warning("Could not insert into matches (migration 002 applied?): %s", e)
+
+
+def update_match_game_version(demo_id: int, game_version: str) -> None:
+    """Set game_version for the match with this hltv_demo_id (after extract+detect)."""
+    if not POSTGRES_URL or game_version not in ("cs2", "csgo"):
+        return
+    try:
+        import psycopg
+        with psycopg.connect(POSTGRES_URL) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE matches SET game_version = %s WHERE hltv_demo_id = %s",
+                    (game_version, demo_id),
+                )
+                if cur.rowcount:
+                    logger.info("Updated match game_version to %s for demo_id=%s", game_version, demo_id)
+    except Exception as e:
+        logger.warning("Could not update match game_version: %s", e)

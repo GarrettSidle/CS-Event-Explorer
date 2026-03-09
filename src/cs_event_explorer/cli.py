@@ -6,9 +6,10 @@ import time
 from pathlib import Path
 
 from .config import DOWNLOAD_DIR, HLTV_DELAY_SECONDS, POSTGRES_URL
-from .db import filter_unprocessed_demo_ids, get_processed_demo_ids, insert_discovered_demos
+from .db import filter_unprocessed_demo_ids, get_processed_demo_ids, insert_discovered_demos, update_match_game_version
 from .discovery import discover_demo_ids, discover_demo_ids_from_results
 from .download import download_demo
+from .extract import extract_and_detect
 
 
 # Sentinel: user passed --from-results ALL (download all demos from results)
@@ -102,8 +103,8 @@ def cmd_discover(args: argparse.Namespace) -> int:
             log.info("... and %s more", len(to_download) - 20)
         return 0
 
-    # 3) Download
-    log.info("--- Step 2: Downloading %s demo(s) ---", len(to_download))
+    # 3) Download + extract & detect (Phase 3)
+    log.info("--- Step 2: Download and extract (Phase 2+3) ---")
     out_dir = Path(args.download_dir)
     success = 0
     for i, demo_id in enumerate(to_download):
@@ -112,11 +113,18 @@ def cmd_discover(args: argparse.Namespace) -> int:
         if path:
             success += 1
             log.info("OK: %s", path)
+            # Phase 3: extract .rar/.zip and detect game version (into subdir per archive)
+            extract_dir = out_dir / f"extract_{path.stem}"
+            result = extract_and_detect(path, out_dir=extract_dir)
+            if result:
+                dem_path, game_version = result
+                log.info("Extracted .dem: %s | game_version: %s", dem_path, game_version)
+                update_match_game_version(demo_id, game_version)
         else:
             log.warning("Failed: demo_id=%s", demo_id)
         if i < len(to_download) - 1:
             time.sleep(HLTV_DELAY_SECONDS)
-    log.info("=== Done: %s/%s downloaded ===", success, len(to_download))
+    log.info("=== Done: %s/%s downloaded (extract+detect applied) ===", success, len(to_download))
     return 0 if success else 1
 
 
@@ -139,8 +147,32 @@ def main() -> int:
     p.add_argument("--download-dir", type=Path, default=DOWNLOAD_DIR, help="Directory to save .rar files")
     p.add_argument("-v", "--verbose", action="store_true", help="Debug logging")
     p.set_defaults(func=cmd_discover)
+    # extract (Phase 3: test extract + detect on a local .rar/.zip)
+    q = sub.add_parser("extract", help="Extract archive and detect game version (Phase 3)")
+    q.add_argument("archive", type=Path, help="Path to .rar or .zip")
+    q.add_argument("-o", "--out-dir", type=Path, default=None, help="Extraction dir (default: temp)")
+    q.add_argument("-v", "--verbose", action="store_true", help="Debug logging")
+    q.set_defaults(func=cmd_extract)
     args = parser.parse_args()
     return args.func(args)
+
+
+def cmd_extract(args: argparse.Namespace) -> int:
+    """Phase 3: extract archive and detect game version."""
+    _setup_logging(getattr(args, "verbose", False))
+    log = logging.getLogger(__name__)
+    path = Path(args.archive)
+    if not path.exists():
+        log.error("Archive not found: %s", path)
+        return 1
+    result = extract_and_detect(path, out_dir=args.out_dir)
+    if result:
+        dem_path, game_version = result
+        log.info("dem_path: %s", dem_path)
+        log.info("game_version: %s", game_version)
+        return 0
+    log.error("Extract or detect failed.")
+    return 1
 
 
 if __name__ == "__main__":
