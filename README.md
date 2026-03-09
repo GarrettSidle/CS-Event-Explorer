@@ -48,10 +48,23 @@ docs/
 
 ## Usage
 
-*(To be implemented — see PLAN.md for phases.)*
+### Phase 2: Discover and download demos
 
-- Run match discovery and ingestion: `python -m cs_event_explorer.cli ingest ...`
-- Idempotent: already-processed demos are skipped via `processed_demos` table.
+From the project root (with `PYTHONPATH=src` or install the package):
+
+```bash
+# Dry run: discover demo IDs for an event, log everything, no download
+python -m cs_event_explorer discover --event-id 2713 --dry-run -v
+
+# Download at most 2 demos (for verification)
+python -m cs_event_explorer discover --event-id 2713 --limit 2
+```
+
+**Logging:** Use `-v` for DEBUG. You’ll see: event page fetch, demo IDs found, processed_demos check (or “PostgreSQL not configured”), then for each download: URL, status, final URL, path and size.
+
+**If HLTV returns 403:** The project uses **curl_cffi** to impersonate Chrome’s TLS fingerprint (JA3), which usually gets past Cloudflare without a cookie. Install deps with `pip install -r requirements.txt` (includes `curl_cffi`). On first run you should see: `Using curl_cffi (Chrome TLS impersonation) for HLTV requests`. If you still get 403, set `HLTV_COOKIE` in `.env` to the full Cookie header from DevTools (same as below). Postman/Insomnia will still 403 because they don’t use Chrome’s TLS fingerprint.
+
+- Idempotent: already-processed demos are skipped when `POSTGRES_URL` is set and migrations are applied.
 
 ## License
 

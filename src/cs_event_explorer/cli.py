@@ -1,0 +1,147 @@
+"""CLI for CS Event Explorer (Phase 2: discover + download)."""
+import argparse
+import logging
+import sys
+import time
+from pathlib import Path
+
+from .config import DOWNLOAD_DIR, HLTV_DELAY_SECONDS, POSTGRES_URL
+from .db import filter_unprocessed_demo_ids, get_processed_demo_ids, insert_discovered_demos
+from .discovery import discover_demo_ids, discover_demo_ids_from_results
+from .download import download_demo
+
+
+# Sentinel: user passed --from-results ALL (download all demos from results)
+FROM_RESULTS_ALL = object()
+
+
+def _parse_from_results(value: str):
+    """Parse --from-results: integer or 'ALL' (case-insensitive)."""
+    if value.strip().upper() == "ALL":
+        return FROM_RESULTS_ALL
+    try:
+        n = int(value)
+        if n < 1:
+            raise argparse.ArgumentTypeError("must be >= 1 or ALL")
+        return n
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be an integer or ALL")
+
+
+def _setup_logging(verbose: bool) -> None:
+    level = logging.DEBUG if verbose else logging.INFO
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%H:%M:%S",
+        stream=sys.stdout,
+    )
+    # Reduce noise from requests/urllib3
+    logging.getLogger("urllib3").setLevel(logging.WARNING)
+
+
+def cmd_discover(args: argparse.Namespace) -> int:
+    """Run Phase 2: discover demo IDs, optionally filter by processed_demos, then download (or dry-run)."""
+    _setup_logging(getattr(args, "verbose", False))
+    log = logging.getLogger(__name__)
+    log.info("=== Phase 2: HLTV discovery and download ===")
+    log.info("Dry run: %s", args.dry_run)
+    log.info("Download dir: %s", args.download_dir)
+    log.info("PostgreSQL configured: %s", bool(POSTGRES_URL))
+
+    if args.from_results is None and args.event_id is None:
+        log.error("Either --from-results N|ALL or --event-id ID is required.")
+        return 1
+
+    # 1) Discover
+    if args.from_results is not None:
+        # Source: https://www.hltv.org/results?offset=0,100,200,... ; count = N or ALL
+        max_demos = None if args.from_results is FROM_RESULTS_ALL else args.from_results
+        log.info("Source: results (offset 0, 100, 200, ...). How many: %s", "ALL" if max_demos is None else max_demos)
+        log.info("--- Step 1: Discovering from results (full match URLs, data-demo-link) ---")
+        discovered = discover_demo_ids_from_results(max_demos=max_demos)
+        insert_discovered_demos(discovered)
+        all_demo_ids = [d["demo_id"] for d in discovered]
+    else:
+        log.info("Event ID: %s", args.event_id)
+        log.info("Limit: %s", args.limit if args.limit else "no limit")
+        log.info("--- Step 1: Discovering demo IDs for event %s ---", args.event_id)
+        event_demo_ids = discover_demo_ids(
+            args.event_id,
+            use_event_page=True,
+            use_results_fallback=True,
+            max_from_results=args.max_matches or 100,
+        )
+        all_demo_ids = event_demo_ids
+    log.info("Discovery complete: %s total demo ID(s)", len(all_demo_ids))
+    if not all_demo_ids:
+        log.warning("No demo IDs found.")
+        return 0
+
+    # 2) Filter by processed
+    processed = get_processed_demo_ids()
+    to_download = filter_unprocessed_demo_ids(all_demo_ids, processed)
+    skipped = len(all_demo_ids) - len(to_download)
+    if skipped:
+        log.info("Skipping %s already-processed demo(s). %s remaining to download.", skipped, len(to_download))
+    else:
+        log.info("No processed filter: %s demo(s) to download.", len(to_download))
+
+    # Apply limit (only when using --event-id; --from-results already caps discovery)
+    if args.limit and len(to_download) > args.limit:
+        to_download = to_download[: args.limit]
+        log.info("Applied limit: downloading first %s demo(s).", args.limit)
+
+    if not to_download:
+        log.info("Nothing to download. Exiting.")
+        return 0
+
+    if args.dry_run:
+        log.info("--- Dry run: would download %s demo(s): %s ---", len(to_download), to_download[:20])
+        if len(to_download) > 20:
+            log.info("... and %s more", len(to_download) - 20)
+        return 0
+
+    # 3) Download
+    log.info("--- Step 2: Downloading %s demo(s) ---", len(to_download))
+    out_dir = Path(args.download_dir)
+    success = 0
+    for i, demo_id in enumerate(to_download):
+        log.info("Download %s/%s: demo_id=%s", i + 1, len(to_download), demo_id)
+        path = download_demo(demo_id, output_dir=out_dir)
+        if path:
+            success += 1
+            log.info("OK: %s", path)
+        else:
+            log.warning("Failed: demo_id=%s", demo_id)
+        if i < len(to_download) - 1:
+            time.sleep(HLTV_DELAY_SECONDS)
+    log.info("=== Done: %s/%s downloaded ===", success, len(to_download))
+    return 0 if success else 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="CS Event Explorer — HLTV demo ingestion")
+    sub = parser.add_subparsers(dest="command", required=True)
+    # discover
+    p = sub.add_parser("discover", help="Discover and download demos from HLTV results or by event (Phase 2)")
+    p.add_argument(
+        "--from-results",
+        type=_parse_from_results,
+        default=None,
+        metavar="N|ALL",
+        help="Use https://www.hltv.org/results?offset=0,100,200,... ; N = how many demos to download, ALL = all demos",
+    )
+    p.add_argument("--event-id", type=int, default=None, help="HLTV event ID (use with event-based discovery; ignored if --from-results set)")
+    p.add_argument("--limit", type=int, default=None, help="Max demos to download when using --event-id (default: all)")
+    p.add_argument("--max-matches", type=int, default=100, help="Max match pages when using event fallback")
+    p.add_argument("--dry-run", action="store_true", help="Only discover and log; do not download")
+    p.add_argument("--download-dir", type=Path, default=DOWNLOAD_DIR, help="Directory to save .rar files")
+    p.add_argument("-v", "--verbose", action="store_true", help="Debug logging")
+    p.set_defaults(func=cmd_discover)
+    args = parser.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
